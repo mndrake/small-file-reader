@@ -1,0 +1,60 @@
+resources:
+  jobs:
+    incremental_stream:
+      name: avro_ingestion__incremental_stream
+
+      max_concurrent_runs: 1
+      timeout_seconds: 21600
+
+      trigger:
+        pause_status: UNPAUSED
+        file_arrival:
+          url: ${var.source_root}
+          # Wait for batches to settle before triggering.
+          min_time_between_triggers_seconds: 300
+          wait_after_last_change_seconds: 120
+
+      parameters:
+        - name: source_path
+          default: ${var.source_root}
+        - name: archive_path
+          default: ${var.archive_root}
+        - name: target_table
+          default: ${var.catalog}.${var.schema}.${var.target_table_name}
+        - name: schema_location
+          default: ${var.schema_location}
+        - name: checkpoint_location
+          default: ${var.checkpoint_location}
+        - name: max_files_per_trigger
+          default: ${var.max_files_per_trigger}
+        - name: clean_source_retention
+          default: ${var.clean_source_retention}
+
+      job_clusters:
+        - job_cluster_key: incremental_cluster
+          new_cluster:
+            spark_version: 16.4.x-scala2.12
+            node_type_id: ${var.node_type}
+            data_security_mode: SINGLE_USER
+            autoscale:
+              min_workers: ${var.min_workers}
+              max_workers: ${var.max_workers}
+            spark_conf:
+              spark.databricks.delta.optimizeWrite.enabled: "true"
+              spark.databricks.delta.autoCompact.enabled: "true"
+
+      tasks:
+        - task_key: run_stream
+          job_cluster_key: incremental_cluster
+          notebook_task:
+            notebook_path: ../../../notebooks/incremental_entry.py
+            base_parameters:
+              source_path: "{{job.parameters.source_path}}"
+              archive_path: "{{job.parameters.archive_path}}"
+              target_table: "{{job.parameters.target_table}}"
+              schema_location: "{{job.parameters.schema_location}}"
+              checkpoint_location: "{{job.parameters.checkpoint_location}}"
+              max_files_per_trigger: "{{job.parameters.max_files_per_trigger}}"
+              clean_source_retention: "{{job.parameters.clean_source_retention}}"
+          libraries:
+            - whl: ../../dist/${var.python_wheel}

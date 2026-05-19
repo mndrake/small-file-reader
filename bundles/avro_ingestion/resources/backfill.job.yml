@@ -1,0 +1,51 @@
+resources:
+  jobs:
+    backfill:
+      name: avro_ingestion__backfill
+
+      max_concurrent_runs: 1
+      timeout_seconds: 86400
+      email_notifications:
+        on_failure: []
+
+      parameters:
+        - name: source_root
+          default: ${var.source_root}
+        - name: target_table
+          default: ${var.catalog}.${var.schema}.${var.target_table_name}
+        - name: control_table
+          default: ${var.catalog}.${var.schema}.${var.control_table_name}
+        - name: year_from
+          default: ${var.backfill_year_from}
+        - name: year_to
+          default: ${var.backfill_year_to}
+        - name: parallelism
+          default: ${var.backfill_parallelism}
+
+      job_clusters:
+        - job_cluster_key: backfill_cluster
+          new_cluster:
+            spark_version: 16.4.x-scala2.12
+            node_type_id: ${var.node_type}
+            data_security_mode: SINGLE_USER
+            autoscale:
+              min_workers: ${var.min_workers}
+              max_workers: ${var.max_workers}
+            spark_conf:
+              spark.databricks.delta.optimizeWrite.enabled: "true"
+              spark.databricks.delta.autoCompact.enabled: "true"
+
+      tasks:
+        - task_key: run_backfill
+          job_cluster_key: backfill_cluster
+          notebook_task:
+            notebook_path: ../../../notebooks/backfill_entry.py
+            base_parameters:
+              source_root: "{{job.parameters.source_root}}"
+              target_table: "{{job.parameters.target_table}}"
+              control_table: "{{job.parameters.control_table}}"
+              year_from: "{{job.parameters.year_from}}"
+              year_to: "{{job.parameters.year_to}}"
+              parallelism: "{{job.parameters.parallelism}}"
+          libraries:
+            - whl: ../../dist/${var.python_wheel}

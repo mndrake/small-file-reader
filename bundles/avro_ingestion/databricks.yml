@@ -1,0 +1,98 @@
+bundle:
+  name: avro_ingestion
+
+include:
+  - resources/*.yml
+
+variables:
+  catalog:
+    description: Unity Catalog catalog for bronze table and control table.
+    default: main
+  schema:
+    description: Schema for the bronze table and control table.
+    default: bronze
+  target_table_name:
+    description: Bronze Delta table name (relative to catalog.schema).
+    default: avro_raw
+  control_table_name:
+    description: Backfill control table name (relative to catalog.schema).
+    default: _ingestion_backfill_log
+
+  source_root:
+    description: Volume path under the Unity Catalog external location holding raw partitioned Avro.
+    default: /Volumes/main/raw/landing
+  archive_root:
+    description: Archive root inside the same Volume / external location.
+    default: /Volumes/main/raw/landing/_archive
+
+  schema_location:
+    description: Auto Loader schema location (must be under a UC-managed path, not under source_root).
+    default: /Volumes/main/raw/_state/avro_raw/schema
+  checkpoint_location:
+    description: Structured Streaming checkpoint location.
+    default: /Volumes/main/raw/_state/avro_raw/checkpoint
+
+  backfill_year_from:
+    description: Inclusive start of backfill range (YYYY or YYYY-MM).
+    default: "2020"
+  backfill_year_to:
+    description: Inclusive end of backfill range (YYYY or YYYY-MM).
+    default: "2023"
+  backfill_parallelism:
+    description: Concurrent year-month partition tasks within a single backfill run.
+    default: 8
+
+  max_files_per_trigger:
+    description: Auto Loader micro-batch file cap. Small Avros need a large value.
+    default: 20000
+  clean_source_retention:
+    description: Auto Loader cleanSource retention before move (DBR 16.4 LTS+).
+    default: 7 days
+
+  node_type:
+    description: Worker / driver node type for job clusters.
+    default: Standard_DS5_v2
+  min_workers:
+    description: Job cluster autoscale minimum.
+    default: 2
+  max_workers:
+    description: Job cluster autoscale maximum.
+    default: 20
+
+  python_wheel:
+    description: Built wheel name; matches pyproject.toml.
+    default: avro_ingestion-0.1.0-py3-none-any.whl
+
+artifacts:
+  avro_ingestion_wheel:
+    type: whl
+    path: ../..
+    build: python -m pip install --upgrade build && python -m build --wheel --outdir dist
+
+sync:
+  include:
+    - ../../notebooks/**
+    - ../../src/**
+
+targets:
+  dev:
+    mode: development
+    default: true
+    workspace:
+      host: ${DATABRICKS_HOST}
+    variables:
+      catalog: main_dev
+      backfill_parallelism: 4
+      max_workers: 8
+
+  prod:
+    mode: production
+    workspace:
+      host: ${DATABRICKS_HOST}
+      root_path: /Workspace/Shared/avro_ingestion/prod
+    variables:
+      catalog: main
+      backfill_parallelism: 8
+      max_workers: 20
+    run_as:
+      service_principal_name: ${SERVICE_PRINCIPAL_APP_ID}

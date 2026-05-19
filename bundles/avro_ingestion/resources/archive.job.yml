@@ -1,0 +1,38 @@
+resources:
+  jobs:
+    archive_backfilled:
+      name: avro_ingestion__archive_backfilled
+
+      max_concurrent_runs: 1
+      timeout_seconds: 43200
+
+      parameters:
+        - name: source_root
+          default: ${var.source_root}
+        - name: archive_root
+          default: ${var.archive_root}
+        - name: control_table
+          default: ${var.catalog}.${var.schema}.${var.control_table_name}
+        - name: dry_run
+          default: "false"
+
+      job_clusters:
+        - job_cluster_key: archive_cluster
+          new_cluster:
+            spark_version: 16.4.x-scala2.12
+            node_type_id: ${var.node_type}
+            data_security_mode: SINGLE_USER
+            num_workers: 1
+
+      tasks:
+        - task_key: run_archive
+          job_cluster_key: archive_cluster
+          notebook_task:
+            notebook_path: ../../../notebooks/archive_entry.py
+            base_parameters:
+              source_root: "{{job.parameters.source_root}}"
+              archive_root: "{{job.parameters.archive_root}}"
+              control_table: "{{job.parameters.control_table}}"
+              dry_run: "{{job.parameters.dry_run}}"
+          libraries:
+            - whl: ../../dist/${var.python_wheel}
