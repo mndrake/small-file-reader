@@ -6,31 +6,27 @@ include:
 
 variables:
   catalog:
-    description: Unity Catalog catalog for bronze table and control table.
+    description: Unity Catalog catalog for the control + registry tables.
     default: main
   schema:
-    description: Schema for the bronze table and control table.
+    description: Schema for the control + registry tables.
     default: bronze
-  target_table_name:
-    description: Bronze Delta table name (relative to catalog.schema).
-    default: avro_raw
   control_table_name:
     description: Backfill control table name (relative to catalog.schema).
     default: _ingestion_backfill_log
+  registry_table_name:
+    description: Dataset registry table name (relative to catalog.schema).
+    default: _ingestion_datasets
 
   source_root:
-    description: Volume path under the Unity Catalog external location holding raw partitioned Avro.
+    description: Volume path holding raw datasets. Each dataset is a subfolder.
     default: /Volumes/main/raw/landing
   archive_root:
-    description: Archive root inside the same Volume / external location.
+    description: Archive root inside the same Volume. Mirrors source_root layout.
     default: /Volumes/main/raw/landing/_archive
-
-  schema_location:
-    description: Auto Loader schema location (must be under a UC-managed path, not under source_root).
-    default: /Volumes/main/raw/_state/avro_raw/schema
-  checkpoint_location:
-    description: Structured Streaming checkpoint location.
-    default: /Volumes/main/raw/_state/avro_raw/checkpoint
+  state_root:
+    description: Root for Auto Loader schema + checkpoint locations; one subdir per dataset.
+    default: /Volumes/main/raw/_state
 
   backfill_year_from:
     description: Inclusive start of backfill range (YYYY or YYYY-MM).
@@ -39,7 +35,7 @@ variables:
     description: Inclusive end of backfill range (YYYY or YYYY-MM).
     default: "2023"
   backfill_parallelism:
-    description: Concurrent year-month partition tasks within a single backfill run.
+    description: Concurrent year-month partition tasks per dataset.
     default: 8
 
   max_files_per_trigger:

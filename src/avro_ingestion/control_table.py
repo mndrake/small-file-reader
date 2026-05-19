@@ -33,6 +33,7 @@ def assert_transition(src: str, dst: str) -> None:
 
 @dataclass(frozen=True)
 class PartitionEntry:
+    dataset_name: str
     partition_key: str
     source_path: str
     state: str
@@ -42,20 +43,17 @@ class PartitionEntry:
 
 
 class ControlTable(Protocol):
-    """State store for backfill partitions.
-
-    Production implementation backs onto a Delta table; tests pass an
-    in-memory fake. Both implementations must enforce the state machine.
-    """
-
     def ensure(self) -> None: ...
 
-    def upsert_pending(self, partition_key: str, source_path: str) -> None: ...
+    def upsert_pending(
+        self, dataset_name: str, partition_key: str, source_path: str
+    ) -> None: ...
 
-    def get(self, partition_key: str) -> PartitionEntry | None: ...
+    def get(self, dataset_name: str, partition_key: str) -> PartitionEntry | None: ...
 
     def transition(
         self,
+        dataset_name: str,
         partition_key: str,
         dst: str,
         *,
@@ -65,34 +63,43 @@ class ControlTable(Protocol):
         error_message: str | None = None,
     ) -> None: ...
 
-    def pending_or_failed(self) -> list[PartitionEntry]: ...
+    def pending_or_failed(
+        self, dataset_name: str | None = None
+    ) -> list[PartitionEntry]: ...
 
-    def in_state(self, state: str) -> list[PartitionEntry]: ...
+    def in_state(
+        self, state: str, dataset_name: str | None = None
+    ) -> list[PartitionEntry]: ...
 
 
 class InMemoryControlTable:
     """Reference implementation backing on a dict; used by tests."""
 
     def __init__(self) -> None:
-        self._rows: dict[str, PartitionEntry] = {}
+        self._rows: dict[tuple[str, str], PartitionEntry] = {}
 
     def ensure(self) -> None:
         return None
 
-    def upsert_pending(self, partition_key: str, source_path: str) -> None:
-        if partition_key in self._rows:
+    def upsert_pending(
+        self, dataset_name: str, partition_key: str, source_path: str
+    ) -> None:
+        key = (dataset_name, partition_key)
+        if key in self._rows:
             return
-        self._rows[partition_key] = PartitionEntry(
+        self._rows[key] = PartitionEntry(
+            dataset_name=dataset_name,
             partition_key=partition_key,
             source_path=source_path,
             state=PENDING,
         )
 
-    def get(self, partition_key: str) -> PartitionEntry | None:
-        return self._rows.get(partition_key)
+    def get(self, dataset_name: str, partition_key: str) -> PartitionEntry | None:
+        return self._rows.get((dataset_name, partition_key))
 
     def transition(
         self,
+        dataset_name: str,
         partition_key: str,
         dst: str,
         *,
@@ -101,16 +108,17 @@ class InMemoryControlTable:
         byte_count: int | None = None,
         error_message: str | None = None,
     ) -> None:
-        entry = self._rows.get(partition_key)
+        key = (dataset_name, partition_key)
+        entry = self._rows.get(key)
         if entry is None:
-            raise KeyError(partition_key)
+            raise KeyError(key)
         if expected_src is not None and entry.state != expected_src:
             raise ValueError(
-                f"expected state {expected_src} for {partition_key}, "
-                f"found {entry.state}"
+                f"expected state {expected_src} for {key}, found {entry.state}"
             )
         assert_transition(entry.state, dst)
-        self._rows[partition_key] = PartitionEntry(
+        self._rows[key] = PartitionEntry(
+            dataset_name=entry.dataset_name,
             partition_key=entry.partition_key,
             source_path=entry.source_path,
             state=dst,
@@ -121,16 +129,28 @@ class InMemoryControlTable:
             else (None if dst != FAILED else entry.error_message),
         )
 
-    def pending_or_failed(self) -> list[PartitionEntry]:
-        return [e for e in self._rows.values() if e.state in (PENDING, FAILED)]
+    def pending_or_failed(
+        self, dataset_name: str | None = None
+    ) -> list[PartitionEntry]:
+        return [
+            e
+            for e in self._rows.values()
+            if e.state in (PENDING, FAILED)
+            and (dataset_name is None or e.dataset_name == dataset_name)
+        ]
 
-    def in_state(self, state: str) -> list[PartitionEntry]:
-        return [e for e in self._rows.values() if e.state == state]
+    def in_state(
+        self, state: str, dataset_name: str | None = None
+    ) -> list[PartitionEntry]:
+        return [
+            e
+            for e in self._rows.values()
+            if e.state == state
+            and (dataset_name is None or e.dataset_name == dataset_name)
+        ]
 
 
 class DeltaControlTable:
-    """Spark-backed control table; used in jobs."""
-
     def __init__(self, spark, table_fqn: str) -> None:
         self._spark = spark
         self._fqn = table_fqn
@@ -139,6 +159,7 @@ class DeltaControlTable:
         self._spark.sql(
             f"""
             CREATE TABLE IF NOT EXISTS {self._fqn} (
+              dataset_name    STRING NOT NULL,
               partition_key   STRING NOT NULL,
               source_path     STRING NOT NULL,
               state           STRING NOT NULL,
@@ -147,47 +168,45 @@ class DeltaControlTable:
               error_message   STRING,
               updated_at      TIMESTAMP
             ) USING DELTA
-            TBLPROPERTIES (delta.enableChangeDataFeed = false)
             """
         )
 
-    def upsert_pending(self, partition_key: str, source_path: str) -> None:
+    def upsert_pending(
+        self, dataset_name: str, partition_key: str, source_path: str
+    ) -> None:
         self._spark.sql(
             f"""
             MERGE INTO {self._fqn} t
-            USING (SELECT '{_esc(partition_key)}' AS partition_key,
-                          '{_esc(source_path)}'  AS source_path) s
-            ON t.partition_key = s.partition_key
+            USING (SELECT
+                     '{_esc(dataset_name)}'  AS dataset_name,
+                     '{_esc(partition_key)}' AS partition_key,
+                     '{_esc(source_path)}'   AS source_path) s
+            ON t.dataset_name = s.dataset_name
+               AND t.partition_key = s.partition_key
             WHEN NOT MATCHED THEN INSERT
-              (partition_key, source_path, state, updated_at)
-              VALUES (s.partition_key, s.source_path, '{PENDING}',
-                      current_timestamp())
+              (dataset_name, partition_key, source_path, state, updated_at)
+              VALUES (s.dataset_name, s.partition_key, s.source_path,
+                      '{PENDING}', current_timestamp())
             """
         )
 
-    def get(self, partition_key: str) -> PartitionEntry | None:
+    def get(self, dataset_name: str, partition_key: str) -> PartitionEntry | None:
         rows = self._spark.sql(
             f"""
-            SELECT partition_key, source_path, state, file_count,
-                   byte_count, error_message
+            SELECT dataset_name, partition_key, source_path, state,
+                   file_count, byte_count, error_message
               FROM {self._fqn}
-             WHERE partition_key = '{_esc(partition_key)}'
+             WHERE dataset_name = '{_esc(dataset_name)}'
+               AND partition_key = '{_esc(partition_key)}'
             """
         ).collect()
         if not rows:
             return None
-        r = rows[0]
-        return PartitionEntry(
-            partition_key=r["partition_key"],
-            source_path=r["source_path"],
-            state=r["state"],
-            file_count=r["file_count"],
-            byte_count=r["byte_count"],
-            error_message=r["error_message"],
-        )
+        return _row_to_entry(rows[0])
 
     def transition(
         self,
+        dataset_name: str,
         partition_key: str,
         dst: str,
         *,
@@ -196,13 +215,13 @@ class DeltaControlTable:
         byte_count: int | None = None,
         error_message: str | None = None,
     ) -> None:
-        entry = self.get(partition_key)
+        entry = self.get(dataset_name, partition_key)
         if entry is None:
-            raise KeyError(partition_key)
+            raise KeyError((dataset_name, partition_key))
         if expected_src is not None and entry.state != expected_src:
             raise ValueError(
-                f"expected state {expected_src} for {partition_key}, "
-                f"found {entry.state}"
+                f"expected state {expected_src} for "
+                f"({dataset_name}, {partition_key}), found {entry.state}"
             )
         assert_transition(entry.state, dst)
         sets = [
@@ -222,38 +241,51 @@ class DeltaControlTable:
             f"""
             UPDATE {self._fqn}
                SET {set_clause}
-             WHERE partition_key = '{_esc(partition_key)}'
+             WHERE dataset_name = '{_esc(dataset_name)}'
+               AND partition_key = '{_esc(partition_key)}'
                AND state = '{entry.state}'
             """
         )
 
-    def pending_or_failed(self) -> list[PartitionEntry]:
-        return self._select_where(f"state IN ('{PENDING}', '{FAILED}')")
+    def pending_or_failed(
+        self, dataset_name: str | None = None
+    ) -> list[PartitionEntry]:
+        where = f"state IN ('{PENDING}', '{FAILED}')"
+        if dataset_name is not None:
+            where += f" AND dataset_name = '{_esc(dataset_name)}'"
+        return self._select_where(where)
 
-    def in_state(self, state: str) -> list[PartitionEntry]:
-        return self._select_where(f"state = '{state}'")
+    def in_state(
+        self, state: str, dataset_name: str | None = None
+    ) -> list[PartitionEntry]:
+        where = f"state = '{state}'"
+        if dataset_name is not None:
+            where += f" AND dataset_name = '{_esc(dataset_name)}'"
+        return self._select_where(where)
 
     def _select_where(self, where: str) -> list[PartitionEntry]:
         rows = self._spark.sql(
             f"""
-            SELECT partition_key, source_path, state, file_count,
-                   byte_count, error_message
+            SELECT dataset_name, partition_key, source_path, state,
+                   file_count, byte_count, error_message
               FROM {self._fqn}
              WHERE {where}
-             ORDER BY partition_key
+             ORDER BY dataset_name, partition_key
             """
         ).collect()
-        return [
-            PartitionEntry(
-                partition_key=r["partition_key"],
-                source_path=r["source_path"],
-                state=r["state"],
-                file_count=r["file_count"],
-                byte_count=r["byte_count"],
-                error_message=r["error_message"],
-            )
-            for r in rows
-        ]
+        return [_row_to_entry(r) for r in rows]
+
+
+def _row_to_entry(r) -> PartitionEntry:
+    return PartitionEntry(
+        dataset_name=r["dataset_name"],
+        partition_key=r["partition_key"],
+        source_path=r["source_path"],
+        state=r["state"],
+        file_count=r["file_count"],
+        byte_count=r["byte_count"],
+        error_message=r["error_message"],
+    )
 
 
 def _esc(s: str) -> str:

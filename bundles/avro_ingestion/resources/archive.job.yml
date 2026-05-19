@@ -13,8 +13,12 @@ resources:
           default: ${var.archive_root}
         - name: control_table
           default: ${var.catalog}.${var.schema}.${var.control_table_name}
+        - name: registry_table
+          default: ${var.catalog}.${var.schema}.${var.registry_table_name}
         - name: dry_run
           default: "false"
+        - name: dataset_filter
+          default: ""
 
       job_clusters:
         - job_cluster_key: archive_cluster
@@ -33,6 +37,8 @@ resources:
               source_root: "{{job.parameters.source_root}}"
               archive_root: "{{job.parameters.archive_root}}"
               control_table: "{{job.parameters.control_table}}"
+              registry_table: "{{job.parameters.registry_table}}"
               dry_run: "{{job.parameters.dry_run}}"
+              dataset_filter: "{{job.parameters.dataset_filter}}"
           libraries:
             - whl: ../../dist/${var.python_wheel}

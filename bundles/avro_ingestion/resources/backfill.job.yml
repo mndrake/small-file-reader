@@ -5,22 +5,22 @@ resources:
 
       max_concurrent_runs: 1
       timeout_seconds: 86400
-      email_notifications:
-        on_failure: []
 
       parameters:
         - name: source_root
           default: ${var.source_root}
-        - name: target_table
-          default: ${var.catalog}.${var.schema}.${var.target_table_name}
         - name: control_table
           default: ${var.catalog}.${var.schema}.${var.control_table_name}
+        - name: registry_table
+          default: ${var.catalog}.${var.schema}.${var.registry_table_name}
         - name: year_from
           default: ${var.backfill_year_from}
         - name: year_to
           default: ${var.backfill_year_to}
         - name: parallelism
           default: ${var.backfill_parallelism}
+        - name: dataset_filter
+          default: ""
 
       job_clusters:
         - job_cluster_key: backfill_cluster
@@ -42,10 +42,11 @@ resources:
             notebook_path: ../../../notebooks/backfill_entry.py
             base_parameters:
               source_root: "{{job.parameters.source_root}}"
-              target_table: "{{job.parameters.target_table}}"
               control_table: "{{job.parameters.control_table}}"
+              registry_table: "{{job.parameters.registry_table}}"
               year_from: "{{job.parameters.year_from}}"
               year_to: "{{job.parameters.year_to}}"
               parallelism: "{{job.parameters.parallelism}}"
+              dataset_filter: "{{job.parameters.dataset_filter}}"
           libraries:
             - whl: ../../dist/${var.python_wheel}
